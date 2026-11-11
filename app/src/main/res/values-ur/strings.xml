@@ -247,4 +247,7 @@
     <string name="ilaqa_op_line">%1$s: %2$d dBm (%3$d ریڈنگز)</string>
     <string name="ilaqa_cell_devices">%1$d ڈیوائسز کی ریڈنگز سے بنا</string>
     <string name="ilaqa_best_line">بہترین: %1$s</string>
+    <string name="live_speed_measuring">لائیو اسپیڈ: ناپ رہے ہیں…</string>
+    <string name="live_speed_value">لائیو اسپیڈ ≈ %1$s Mbps (فوری جانچ)</string>
+    <string name="signal_vs_speed_note">سگنل اور اسپیڈ الگ چیزیں ہیں: مصروف ٹاور پر مضبوط سگنل بھی سست ہو سکتا ہے، اور خالی ٹاور پر کمزور سگنل بھی اچھا چل سکتا ہے۔ اوپر والا لیبل اب سگنل کوالٹی (طاقت + صفائی) کے حساب سے ہے، اور لائیو اسپیڈ وہی دکھاتی ہے جو آپ کو اس وقت اصل میں مل رہی ہے۔</string>
 </resources>

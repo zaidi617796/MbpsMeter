@@ -40,14 +40,25 @@ public class SignalReader {
         public String band = "";
         public boolean real = false;
         public boolean isWifi = false;
+        // v1.0.9: quality ke ajza (4G/5G) — na milein to Integer.MIN_VALUE
+        public int rsrp = Integer.MIN_VALUE;
+        public int rsrq = Integer.MIN_VALUE;
+        public int sinr = Integer.MIN_VALUE;
+        // v1.0.9: SignalQuality score 0..100 (-1 = unknown)
+        public int quality = -1;
     }
 
     public static Result read(Context ctx) {
         // 1. WiFi - ghar/office me yehi asal signal hai
         Result w = readWifi(ctx);
-        if (w.real) return w;
+        if (w.real) {
+            w.quality = SignalQuality.scoreFor(w);
+            return w;
+        }
         // 2. Mobile cell
-        return readMobile(ctx);
+        Result m = readMobile(ctx);
+        if (m.real) m.quality = SignalQuality.scoreFor(m);
+        return m;
     }
 
     /** WiFi RSSI (dBm) - ACCESS_WIFI_STATE manifest permission chahiye */
@@ -140,20 +151,28 @@ public class SignalReader {
                 }
             } catch (Exception ignored) {}
             // Fallback: SignalStrength (kuch devices par getAllCellInfo null deta hai)
+            // v1.0.9: do pass — pehle LTE/NR (quality ajza ke saath), phir koi bhi.
             try {
                 if (Build.VERSION.SDK_INT >= 29) {
                     SignalStrength ss = tm.getSignalStrength();
                     if (ss != null) {
                         List<CellSignalStrength> strengths = ss.getCellSignalStrengths();
                         if (strengths != null) {
-                            for (CellSignalStrength css : strengths) {
-                                int dbm = css.getDbm();
-                                if (dbm < 0 && dbm > -150) {
-                                    r.dbm = dbm;
-                                    r.real = true;
-                                    return r;
+                            for (int pass = 0; pass < 2 && !r.real; pass++) {
+                                for (CellSignalStrength css : strengths) {
+                                    boolean modern = css instanceof android.telephony.CellSignalStrengthLte
+                                            || css instanceof android.telephony.CellSignalStrengthNr;
+                                    if ((pass == 0) != modern) continue;
+                                    int dbm = css.getDbm();
+                                    if (dbm < 0 && dbm > -150) {
+                                        r.dbm = dbm;
+                                        fillQuality(css, r);
+                                        r.real = true;
+                                        break;
+                                    }
                                 }
                             }
+                            if (r.real) return r;
                         }
                     }
                 }
@@ -168,6 +187,7 @@ public class SignalReader {
             if (ci instanceof CellInfoLte) {
                 CellInfoLte lte = (CellInfoLte) ci;
                 int dbm = lte.getCellSignalStrength().getDbm();
+                fillQuality(lte.getCellSignalStrength(), r);
                 try {
                     CellIdentityLte id = lte.getCellIdentity();
                     if (id.getCi() != Integer.MAX_VALUE) r.cellId = String.valueOf(id.getCi());
@@ -195,6 +215,7 @@ public class SignalReader {
             } else if (Build.VERSION.SDK_INT >= 29 && ci instanceof CellInfoNr) {
                 CellInfoNr nr = (CellInfoNr) ci;
                 int dbm = nr.getCellSignalStrength().getDbm();
+                fillQuality(nr.getCellSignalStrength(), r);
                 try {
                     CellIdentityNr id = (CellIdentityNr) nr.getCellIdentity();
                     long nci = id.getNci();
@@ -205,6 +226,29 @@ public class SignalReader {
             }
         } catch (Exception ignored) {}
         return Integer.MIN_VALUE;
+    }
+
+    /**
+     * v1.0.9: LTE/NR signal strength se quality ajza (RSRP/RSRQ/SINR) Result me bharo.
+     * Android invalid par Integer.MAX_VALUE deta hai — wohi sentinel rakho.
+     */
+    private static void fillQuality(CellSignalStrength css, Result r) {
+        try {
+            if (css instanceof android.telephony.CellSignalStrengthLte) {
+                android.telephony.CellSignalStrengthLte l =
+                        (android.telephony.CellSignalStrengthLte) css;
+                r.rsrp = l.getRsrp();
+                r.rsrq = l.getRsrq();
+                if (Build.VERSION.SDK_INT >= 26) r.sinr = l.getRssnr();
+            } else if (Build.VERSION.SDK_INT >= 29
+                    && css instanceof android.telephony.CellSignalStrengthNr) {
+                android.telephony.CellSignalStrengthNr n =
+                        (android.telephony.CellSignalStrengthNr) css;
+                r.rsrp = n.getSsRsrp();
+                r.rsrq = n.getSsRsrq();
+                r.sinr = n.getSsSinr();
+            }
+        } catch (Exception ignored) {}
     }
 
     /** LTE EARFCN -> band (Pakistan me common) */
@@ -299,10 +343,13 @@ public class SignalReader {
         return "Unknown";
     }
 
-    /** dBm ko label me badlein */
+    /**
+     * dBm ko label me badlein.
+     * v1.0.9: thresholds unified scale (-75/-92) par align kar diye — pehle ye
+     * -80/-95 thi, is liye History/Radar ka label meter se mukhtalif aata tha.
+     * Jahan quality score mojood ho wahan SignalQuality.labelForScore istemal karo.
+     */
     public static String label(int dbm) {
-        if (dbm >= -80) return "Strong";
-        if (dbm >= -95) return "Fair";
-        return "Weak";
+        return SignalQuality.labelForDbm(dbm);
     }
 }

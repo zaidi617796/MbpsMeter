@@ -82,6 +82,17 @@
                 android:textColor="@color/text_muted"
                 android:textSize="11sp"
                 android:layout_marginTop="2dp" />
+
+            <!-- v1.0.9: Live speed pulse (asal waqt ki speed ka pulse) -->
+            <TextView
+                android:id="@+id/tvSpeedPulse"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/live_speed_measuring"
+                android:textColor="#00E5FF"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                android:layout_marginTop="8dp" />
         </LinearLayout>
 
         <!-- Weak signal strong banner (-92 dBm se neeche) -->
@@ -192,6 +203,16 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="@string/modem_note"
+            android:textColor="@color/text_muted"
+            android:textSize="12sp"
+            android:layout_marginTop="6dp"
+            android:lineSpacingExtra="3dp" />
+
+        <!-- v1.0.9: signal vs speed ki wazahat (user complaints ke jawab me) -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/signal_vs_speed_note"
             android:textColor="@color/text_muted"
             android:textSize="12sp"
             android:layout_marginTop="6dp"

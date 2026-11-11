@@ -22,6 +22,8 @@ public class GaugeView extends View {
     static final int WEAK_DBM = -92;
     private boolean weak = false;
     private boolean hasReading = true;
+    /** v1.0.9: quality score 0..100 (-1 = sirf dBm wala purana rasta) */
+    private int score = -1;
 
     private Paint arcBg, arcProgress, tickPaint, labelPaint, textPaint, unitPaint, needlePaint, hubPaint;
     private Paint ringPaint, warnBg, warnText;
@@ -72,15 +74,39 @@ public class GaugeView extends View {
         return p;
     }
 
-    /** Wahi purana API — Live fragment baghair change ke chalega */
+    /** Wahi purana API — sirf dBm mile to purani unified scale se score banao */
     public void setValueWithColor(int v) {
+        int q;
+        if (v < min) q = -1;
+        else if (v >= STRONG_DBM) q = 80;
+        else if (v > WEAK_DBM) q = 50;
+        else q = 20;
+        setQuality(v, q);
+    }
+
+    /**
+     * v1.0.9: needle hamesha asal dBm dikhati hai, magar rang + STRONG/FAIR/WEAK
+     * label ab QUALITY score se aata hai (SignalQuality) — taake label user ke
+     * asal tajurbe (video chalti hai ya nahi) se zyada match kare.
+     */
+    public void setQuality(int v, int q) {
         hasReading = v >= min; // -120 sentinel = koi reading nahi
         value = Math.max(min, Math.min(max, v));
-        weak = v <= WEAK_DBM && hasReading;
+        score = hasReading ? q : -1;
+        weak = hasReading && (score >= 0 ? score < 35 : v <= WEAK_DBM);
         textPaint.setColor(weak ? Color.parseColor("#EF4444") : Color.WHITE);
-        if (v >= STRONG_DBM) arcProgress.setColor(Color.parseColor("#22C55E"));
-        else if (v > WEAK_DBM) arcProgress.setColor(Color.parseColor("#F59E0B"));
-        else arcProgress.setColor(Color.parseColor("#EF4444"));
+        if (!hasReading || score < 0) {
+            // score na mile to purani dBm wali taqseem
+            if (v >= STRONG_DBM) arcProgress.setColor(Color.parseColor("#22C55E"));
+            else if (v > WEAK_DBM) arcProgress.setColor(Color.parseColor("#F59E0B"));
+            else arcProgress.setColor(Color.parseColor("#EF4444"));
+        } else if (score >= 65) {
+            arcProgress.setColor(Color.parseColor("#22C55E"));
+        } else if (score >= 35) {
+            arcProgress.setColor(Color.parseColor("#F59E0B"));
+        } else {
+            arcProgress.setColor(Color.parseColor("#EF4444"));
+        }
         invalidate();
     }
 
@@ -140,11 +166,14 @@ public class GaugeView extends View {
         canvas.drawText("dBm", cx, cy + radius * 0.54f, unitPaint);
 
         // Hamesha ek saaf label pill: STRONG (sabz) / FAIR (peela) / WEAK (laal)
+        // v1.0.9: label quality score se (score na ho to purani dBm taqseem)
         if (hasReading) {
             String wt;
             int bg;
-            if (value >= STRONG_DBM) { wt = "STRONG"; bg = Color.parseColor("#16A34A"); }
-            else if (value > WEAK_DBM) { wt = "FAIR"; bg = Color.parseColor("#D97706"); }
+            int band = score >= 0 ? (score >= 65 ? 2 : score >= 35 ? 1 : 0)
+                    : (value >= STRONG_DBM ? 2 : value > WEAK_DBM ? 1 : 0);
+            if (band == 2) { wt = "STRONG"; bg = Color.parseColor("#16A34A"); }
+            else if (band == 1) { wt = "FAIR"; bg = Color.parseColor("#D97706"); }
             else { wt = "WEAK"; bg = Color.parseColor("#DC2626"); }
             warnBg.setColor(bg);
             float tw = warnText.measureText(wt);

@@ -256,4 +256,7 @@
     <string name="ilaqa_op_line">%1$s: %2$d dBm (%3$d readings)</string>
     <string name="ilaqa_cell_devices">From %1$d devices</string>
     <string name="ilaqa_best_line">Best: %1$s</string>
+    <string name="live_speed_measuring">Live speed: measuring\u2026</string>
+    <string name="live_speed_value">Live speed \u2248 %1$s Mbps (quick check)</string>
+    <string name="signal_vs_speed_note">Signal is not speed: a strong signal can still be slow on a busy tower, and a weak signal can stream fine on a free one. The label above now follows signal quality (strength + clarity), and Live speed shows what you are actually getting right now.</string>
 </resources>

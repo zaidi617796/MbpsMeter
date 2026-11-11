@@ -31,6 +31,9 @@ import com.mbpsmeter.app.util.SignalReader;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -42,7 +45,7 @@ import java.util.Locale;
  */
 public class LiveV4Fragment extends Fragment {
 
-    private TextView tvGps, tvTime, tvOperator, tvNetType, tvCellInfo, tvDropAlert, tvWalkCount, tvWeakAlert;
+    private TextView tvGps, tvTime, tvOperator, tvNetType, tvCellInfo, tvDropAlert, tvWalkCount, tvWeakAlert, tvSpeedPulse;
     private GaugeView gauge;
     private Button btnSave, btnStop, btnWalk;
     private SharedPreferences prefs;
@@ -59,6 +62,16 @@ public class LiveV4Fragment extends Fragment {
     private float locAcc = -1;
     private String curNet = "Unknown", curOp = "", curCell = "", curBand = "";
     private boolean isRunning = false;
+
+    // v1.0.9: quality score + ajza (label ab in par hai, sirf dBm par nahi)
+    private int curScore = -1, curRsrq = Integer.MIN_VALUE, curSinr = Integer.MIN_VALUE;
+
+    // v1.0.9: Live speed pulse — halki sample download jo asal speed ka pulse deti hai
+    private volatile boolean pulseOn = false;
+    private Thread pulseThread = null;
+
+    // v1.0.9: signal badalte hi fresh reading (purani cached value chipki na rahe)
+    private android.telephony.PhoneStateListener phoneListener;
 
     private boolean walkMode = false;
     private Location lastWalkLoc = null;
@@ -85,6 +98,7 @@ public class LiveV4Fragment extends Fragment {
         tvDropAlert = v.findViewById(R.id.tvDropAlert);
         tvWeakAlert = v.findViewById(R.id.tvWeakAlert);
         tvWalkCount = v.findViewById(R.id.tvWalkCount);
+        tvSpeedPulse = v.findViewById(R.id.tvSpeedPulse);
         gauge = v.findViewById(R.id.gauge);
         btnSave = v.findViewById(R.id.btnSave);
         btnStop = v.findViewById(R.id.btnStop);
@@ -137,11 +151,115 @@ public class LiveV4Fragment extends Fragment {
             }
         };
         handler.post(runnable);
+        startPulse();
     }
 
     private void stopLoop() {
         isRunning = false;
         handler.removeCallbacks(runnable);
+        stopPulse();
+    }
+
+    // ---------- v1.0.9: Live speed pulse ----------
+
+    /**
+     * Har ~12 second me ek halki sample download (~300 KB, Cloudflare) —
+     * "Live speed" asal waqt ki speed ka pulse hai, full speed test nahi.
+     * Sirf jab LIVE loop chal raha ho aur reading asal ho.
+     */
+    private void startPulse() {
+        if (pulseOn) return;
+        pulseOn = true;
+        pulseThread = new Thread(() -> {
+            while (pulseOn) {
+                try { Thread.sleep(1500); } catch (Exception ignored) {}
+                if (!pulseOn) break;
+                if (!noSignal) {
+                    double mbps = sampleSpeed();
+                    if (mbps >= 0 && pulseOn) {
+                        final String txt = String.format(Locale.US, "%.1f", mbps);
+                        handler.post(() -> {
+                            if (tvSpeedPulse != null && isAdded()) {
+                                try { tvSpeedPulse.setText(getString(R.string.live_speed_value, txt)); }
+                                catch (Exception ignored) {}
+                            }
+                        });
+                    }
+                }
+                try { Thread.sleep(10500); } catch (Exception ignored) {}
+            }
+        });
+        pulseThread.start();
+    }
+
+    private void stopPulse() {
+        pulseOn = false;
+        if (pulseThread != null) {
+            pulseThread.interrupt();
+            pulseThread = null;
+        }
+    }
+
+    /** Ek chhoti download ka window-speed (Mbps), fail par -1. */
+    private double sampleSpeed() {
+        HttpURLConnection con = null;
+        try {
+            con = (HttpURLConnection) new URL("https://speed.cloudflare.com/__down?bytes=300000").openConnection();
+            con.setConnectTimeout(6000);
+            con.setReadTimeout(8000);
+            con.setRequestProperty("User-Agent", "MbpsMeter LivePulse");
+            InputStream in = con.getInputStream();
+            byte[] buf = new byte[16384];
+            long bytes = 0;
+            long t0 = System.nanoTime();
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                bytes += n;
+                if (System.nanoTime() - t0 > 6_000_000_000L) break; // 6s hard cap
+            }
+            double secs = (System.nanoTime() - t0) / 1e9;
+            try { in.close(); } catch (Exception ignored) {}
+            if (bytes < 20000 || secs <= 0) return -1;
+            return (bytes * 8.0) / (secs * 1e6);
+        } catch (Exception e) {
+            return -1;
+        } finally {
+            if (con != null) con.disconnect();
+        }
+    }
+
+    // ---------- v1.0.9: signal-change listener (stale value khatam) ----------
+
+    private void registerSignalListener() {
+        try {
+            if (phoneListener != null) return;
+            android.telephony.TelephonyManager tm = (android.telephony.TelephonyManager)
+                    requireContext().getSystemService(Context.TELEPHONY_SERVICE);
+            if (tm == null) return;
+            phoneListener = new android.telephony.PhoneStateListener() {
+                @Override public void onSignalStrengthsChanged(android.telephony.SignalStrength ss) {
+                    if (isRunning) {
+                        handler.post(() -> {
+                            try { tick(); } catch (Exception ignored) {}
+                        });
+                    }
+                }
+            };
+            tm.listen(phoneListener, android.telephony.PhoneStateListener.LISTEN_SIGNAL_STRENGTHS);
+        } catch (Exception ignored) {
+            // Permission/system mana kare to 2.5s wala poll waisay hi chalta rahega
+            phoneListener = null;
+        }
+    }
+
+    private void unregisterSignalListener() {
+        try {
+            if (phoneListener == null) return;
+            android.telephony.TelephonyManager tm = (android.telephony.TelephonyManager)
+                    requireContext().getSystemService(Context.TELEPHONY_SERVICE);
+            if (tm != null) tm.listen(phoneListener, android.telephony.PhoneStateListener.LISTEN_NONE);
+        } catch (Exception ignored) {}
+        phoneListener = null;
     }
 
     private void tick() {
@@ -152,6 +270,9 @@ public class LiveV4Fragment extends Fragment {
             curOp = r.operator;
             curCell = r.cellId;
             curBand = r.band;
+            curScore = r.quality;
+            curRsrq = r.rsrq;
+            curSinr = r.sinr;
             noSignal = false;
         } else {
             // Koi asal data nahi - fake numbers nahi, saaf "--" dikhao
@@ -160,6 +281,9 @@ public class LiveV4Fragment extends Fragment {
             curOp = "";
             curCell = "";
             curBand = "";
+            curScore = -1;
+            curRsrq = Integer.MIN_VALUE;
+            curSinr = Integer.MIN_VALUE;
         }
         updateLocation();
         updateUI();
@@ -237,25 +361,33 @@ public class LiveV4Fragment extends Fragment {
     private void updateUI() {
         if (gauge != null) {
             if (noSignal) gauge.setValueWithColor(-120);
-            else gauge.setValueWithColor(currentDbm);
+            else gauge.setQuality(currentDbm, curScore);
         }
 
-        // -92 dBm se neeche: meter ke neeche strong laal banner
+        // v1.0.9: weak banner ab QUALITY par hai (score < 35) — sirf dBm par nahi.
+        // Score na mile to purana -92 wala usool.
         if (tvWeakAlert != null) {
-            boolean weak = !noSignal && currentDbm <= -92;
+            boolean weak = !noSignal && (curScore >= 0 ? curScore < 35 : currentDbm <= -92);
             tvWeakAlert.setVisibility(weak ? View.VISIBLE : View.GONE);
         }
 
         if (tvOperator != null) tvOperator.setText(curOp.isEmpty() ? getString(R.string.unknown_operator) : curOp);
         if (tvNetType != null) tvNetType.setText(curNet);
         if (tvCellInfo != null) {
+            String s = "";
             if (!curCell.isEmpty() || !curBand.isEmpty()) {
-                String s = getString(R.string.tower_info) + ": " + curCell;
+                s = getString(R.string.tower_info) + ": " + curCell;
                 if (!curBand.isEmpty()) s += " | " + curBand;
-                tvCellInfo.setText(s);
-            } else {
-                tvCellInfo.setText("");
             }
+            // v1.0.9: quality ajza mojood hon to dikhao (pro users ke liye saboot)
+            if (!noSignal && curRsrq != Integer.MIN_VALUE && curRsrq != Integer.MAX_VALUE) {
+                if (!s.isEmpty()) s += "  ·  ";
+                s += "RSRQ " + curRsrq;
+                if (curSinr != Integer.MIN_VALUE && curSinr != Integer.MAX_VALUE) {
+                    s += "  ·  SINR " + curSinr;
+                }
+            }
+            tvCellInfo.setText(s);
         }
         if (tvGps != null) {
             if (locFresh) {
@@ -331,6 +463,10 @@ public class LiveV4Fragment extends Fragment {
             obj.put("op", curOp);
             if (!curCell.isEmpty()) obj.put("cell", curCell);
             if (!curBand.isEmpty()) obj.put("band", curBand);
+            // v1.0.9: quality bhi record ho (purane records par koi asar nahi)
+            if (curScore >= 0) obj.put("q", curScore);
+            if (curRsrq != Integer.MIN_VALUE && curRsrq != Integer.MAX_VALUE) obj.put("rsrq", curRsrq);
+            if (curSinr != Integer.MIN_VALUE && curSinr != Integer.MAX_VALUE) obj.put("sinr", curSinr);
             arr.put(obj);
 
             SharedPreferences.Editor ed = prefs.edit();
@@ -352,17 +488,21 @@ public class LiveV4Fragment extends Fragment {
     public void onResume() {
         super.onResume();
         try { com.mbpsmeter.app.util.LocationHelper.start(requireContext()); } catch (Exception ignored) {}
+        registerSignalListener();
     }
 
     @Override
     public void onPause() {
         super.onPause();
         try { com.mbpsmeter.app.util.LocationHelper.stop(); } catch (Exception ignored) {}
+        unregisterSignalListener();
     }
 
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        stopPulse();
+        unregisterSignalListener();
         if (handler != null && runnable != null) handler.removeCallbacks(runnable);
     }
 }
