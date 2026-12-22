@@ -200,26 +200,45 @@ public class LiveV4Fragment extends Fragment {
         }
     }
 
-    /** Ek chhoti download ka window-speed (Mbps), fail par -1. */
+    /**
+     * Live pulse v1.0.10: timer connection se PEHLE shuru, pehle 100 KB
+     * (connection + slow-start ramp + buffer burst) ginne se bahar, phir
+     * asal window ke bytes / asal waqt. Window 1 second se chhoti ho to
+     * -1 (number nahi dikhayenge) — buffer se ek dum nikla data jhooti
+     * 8-10 Mbps bana deta tha jab asal speed 1-2 Mbps thi.
+     * Accept-Encoding: identity lazmi hai warna gzip decompress hue
+     * bytes gin kar speed kai guna barh jati hai.
+     */
     private double sampleSpeed() {
         HttpURLConnection con = null;
         try {
-            con = (HttpURLConnection) new URL("https://speed.cloudflare.com/__down?bytes=300000").openConnection();
+            long tConnect = System.nanoTime();
+            con = (HttpURLConnection) new URL("https://speed.cloudflare.com/__down?bytes=2000000").openConnection();
             con.setConnectTimeout(6000);
             con.setReadTimeout(8000);
             con.setRequestProperty("User-Agent", "MbpsMeter LivePulse");
+            con.setRequestProperty("Accept-Encoding", "identity");
             InputStream in = con.getInputStream();
             byte[] buf = new byte[16384];
-            long bytes = 0;
-            long t0 = System.nanoTime();
+            long bytes = 0;          // ramp ke baad ke bytes
+            long total = 0;
+            long tWindow = -1;       // ramp khatam honay ka waqt
             int n;
             while ((n = in.read(buf)) != -1) {
-                bytes += n;
-                if (System.nanoTime() - t0 > 6_000_000_000L) break; // 6s hard cap
+                total += n;
+                if (tWindow < 0) {
+                    if (total >= 100_000) tWindow = System.nanoTime();
+                } else {
+                    bytes += n;
+                    double w = (System.nanoTime() - tWindow) / 1e9;
+                    if (w >= 4.0) break; // 4s window kafi hai
+                }
+                if (System.nanoTime() - tConnect > 8_000_000_000L) break;
             }
-            double secs = (System.nanoTime() - t0) / 1e9;
             try { in.close(); } catch (Exception ignored) {}
-            if (bytes < 20000 || secs <= 0) return -1;
+            if (tWindow < 0) return -1;
+            double secs = (System.nanoTime() - tWindow) / 1e9;
+            if (bytes < 50_000 || secs < 1.0) return -1;
             return (bytes * 8.0) / (secs * 1e6);
         } catch (Exception e) {
             return -1;

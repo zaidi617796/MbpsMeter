@@ -29,7 +29,7 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * SPEED TEST V6: Ping + Jitter + live progress + History save + time pattern.
+ * SPEED TEST v1.0.10 (honest numbers): Ping + Jitter + live progress + History save + time pattern.
  * Time pattern: saved tests se nikalta hai din ka best/worst hour (congestion).
  */
 public class SpeedV4Fragment extends Fragment {
@@ -195,32 +195,30 @@ public class SpeedV4Fragment extends Fragment {
             double pingMs = -1, jitterMs = -1, down = -1, up = -1;
 
             try {
-                // 5 samples: sab se slow wala (aksar pehle connection/TLS ki wajah se hota hai)
-                // bahar, ping = sab se tez sample, jitter = lagatar samples ka ausat farq.
-                // Purana tareeqa (3 samples ka max-min) ek slow sample se 600+ ms jitter bana deta tha.
+                // Ping v1.0.10: ek hi keep-alive connection par 6 chhoti
+                // requests (disconnect NAHI karte, warna har dafa naya
+                // TLS handshake ping me shamil ho jata hai). Pehla sample
+                // (connection banna) bahar, baqi ka MEDIAN ping hai.
                 java.util.ArrayList<Double> samples = new java.util.ArrayList<>();
-                for (int i = 0; i < 5; i++) {
+                for (int i = 0; i < 6; i++) {
                     long t0 = System.nanoTime();
-                    HttpURLConnection c = (HttpURLConnection) new URL("https://speed.cloudflare.com/__down?bytes=1000").openConnection();
+                    HttpURLConnection c = (HttpURLConnection) new URL("https://speed.cloudflare.com/__down?bytes=0").openConnection();
                     c.setConnectTimeout(8000);
                     c.setReadTimeout(8000);
                     c.setRequestProperty("User-Agent", UA);
+                    c.setRequestProperty("Accept-Encoding", "identity");
                     InputStream in = c.getInputStream();
                     byte[] buf = new byte[4096];
                     while (in.read(buf) != -1) {}
-                    in.close();
-                    c.disconnect();
-                    samples.add((System.nanoTime() - t0) / 1e6);
+                    in.close(); // poora parh kar band = connection pool me wapas (keep-alive)
+                    if (i > 0) samples.add((System.nanoTime() - t0) / 1e6);
                 }
                 if (!samples.isEmpty()) {
-                    int worst = 0;
-                    for (int i = 1; i < samples.size(); i++) {
-                        if (samples.get(i) > samples.get(worst)) worst = i;
-                    }
-                    if (samples.size() > 2) samples.remove(worst);
-                    double min = Double.MAX_VALUE;
-                    for (double s : samples) if (s < min) min = s;
-                    pingMs = min;
+                    java.util.ArrayList<Double> sorted = new java.util.ArrayList<>(samples);
+                    java.util.Collections.sort(sorted);
+                    int m = sorted.size() / 2;
+                    pingMs = sorted.size() % 2 == 1 ? sorted.get(m)
+                            : (sorted.get(m - 1) + sorted.get(m)) / 2.0;
                     if (samples.size() > 1) {
                         double sum = 0;
                         for (int i = 1; i < samples.size(); i++) {
@@ -292,6 +290,8 @@ public class SpeedV4Fragment extends Fragment {
                         con.setConnectTimeout(10000);
                         con.setReadTimeout(15000);
                         con.setRequestProperty("User-Agent", UA);
+                        // identity: gzip decompress hue bytes ginne se speed jhooti barhti hai
+                        con.setRequestProperty("Accept-Encoding", "identity");
                         InputStream in = con.getInputStream();
                         int n;
                         while (!dlStop && (n = in.read(buf)) != -1) {
@@ -318,11 +318,12 @@ public class SpeedV4Fragment extends Fragment {
     }
 
     /**
-     * Upload speed: 3 parallel streams jo poori muddat data bhejtay rehte hain.
-     * Ramp (pehle 1.5s) guzarne ke baad socket buffer bhar jata hai, phir
-     * write() sirf asal wire speed par aage barhta hai — is liye window me
-     * gine gaye bytes asal bheje gaye bytes hote hain. (v6.2 me sirf likhne
-     * ka waqt ginne se buffer wala jhoota 310 Mbps ban gaya tha.)
+     * Upload speed v1.0.10: sirf woh bytes gine jate hain jin ki server
+     * ne response de kar tasdeeq kar di ho. Har thread 128 KB ke random
+     * (incompressible) chunk POST karta hai; chunk tab gina jata hai jab
+     * response aa jaye. Purana tareeqa os.write() par gin leta tha —
+     * woh data phone ke socket buffer me hota tha, network par gaya ho
+     * ya na gaya ho — is liye upload neeche se ek dum upar jump karta tha.
      */
     private double measureUpload() {
         String[] upUrls = {
@@ -335,8 +336,8 @@ public class SpeedV4Fragment extends Fragment {
             Thread[] ts = new Thread[UL_THREADS];
             for (int i = 0; i < UL_THREADS; i++) {
                 ts[i] = new Thread(() -> {
-                    byte[] chunk = new byte[32768];
-                    java.util.Arrays.fill(chunk, (byte) 65);
+                    byte[] chunk = new byte[131072]; // 128 KB
+                    new java.security.SecureRandom().nextBytes(chunk);
                     while (!ulStop) {
                         HttpURLConnection con = null;
                         try {
@@ -344,20 +345,30 @@ public class SpeedV4Fragment extends Fragment {
                             con.setRequestMethod("POST");
                             con.setDoOutput(true);
                             con.setConnectTimeout(10000);
-                            con.setReadTimeout(15000);
+                            con.setReadTimeout(20000);
                             con.setRequestProperty("User-Agent", UA);
                             con.setRequestProperty("Content-Type", "application/octet-stream");
-                            con.setFixedLengthStreamingMode(20_000_000);
+                            con.setRequestProperty("Accept-Encoding", "identity");
+                            con.setFixedLengthStreamingMode(chunk.length);
                             OutputStream os = con.getOutputStream();
-                            long sent = 0;
-                            while (!ulStop && sent < 20_000_000L) {
-                                int len = (int) Math.min(chunk.length, 20_000_000L - sent);
-                                os.write(chunk, 0, len);
-                                sent += len;
-                                ulBytes.addAndGet(len);
-                            }
+                            os.write(chunk);
                             os.flush();
-                            try { os.close(); } catch (Exception ignored) {}
+                            os.close();
+                            int code = con.getResponseCode(); // server ki tasdeeq
+                            // Response body poora parho taake connection reuse ho
+                            try {
+                                InputStream rin = code >= 400 ? con.getErrorStream() : con.getInputStream();
+                                if (rin != null) {
+                                    byte[] rb = new byte[4096];
+                                    while (rin.read(rb) != -1) {}
+                                    rin.close();
+                                }
+                            } catch (Exception ignored) {}
+                            if (code >= 200 && code < 400) {
+                                ulBytes.addAndGet(chunk.length); // sirf acked bytes
+                            } else if (!ulStop) {
+                                try { Thread.sleep(250); } catch (Exception ignored) {}
+                            }
                         } catch (Exception e) {
                             if (!ulStop) {
                                 try { Thread.sleep(250); } catch (Exception ignored) {}
@@ -371,8 +382,8 @@ public class SpeedV4Fragment extends Fragment {
             }
             double result = runWindow(ulBytes, false);
             ulStop = true;
-            for (Thread t : ts) {
-                try { t.join(1500); } catch (Exception ignored) {}
+            for (Thread th : ts) {
+                try { th.join(1500); } catch (Exception ignored) {}
             }
             if (result > 0) return result;
         }
@@ -380,63 +391,60 @@ public class SpeedV4Fragment extends Fragment {
     }
 
     /**
-     * Test ki muddat (TEST_MS) chalao; ramp (RAMP_MS) ke baad wali window me
-     * counter jitna barha, usi se speed (Mbps) banao. Data bilkul na aaye to -1.
-     * Saath saath live number bhi UI par dikhate raho.
+     * Test window v1.0.10 — per-second buckets ka MEDIAN.
+     * Ramp (1.5s) ke baad har poore second me jitne bytes aaye/gaye,
+     * woh ek bucket hai. Live number bhi mukammal buckets ka median hai
+     * aur final result bhi wohi — is liye number test ke doran stable
+     * rehta hai, aakhir me jump nahi karta, aur ek tez/dheema second
+     * poora result kharab nahi karta (cumulative average yehi karta tha).
+     * Download par bytes wire se aaye hue hain; upload par sirf
+     * server-acked bytes counter me jate hain (measureUpload dekho).
      */
     private double runWindow(java.util.concurrent.atomic.AtomicLong counter, boolean isDownload) {
-        // Naye phase ke shuru me purana number saaf — warna download ki aakhri
-        // reading upload ke shuru me chipki rehti hai (flux ki ek wajah ye bhi thi)
         setText(tvMainSpeed, "--");
         long t0 = System.nanoTime();
-        long rampBytes = -1;
-        // Live number = ramp ke baad se ab tak ka CUMULATIVE average — bilkul
-        // wohi hisaab jo neeche final result ke liye istemal hota hai, BINA kisi
-        // smoothing ya pabandi ke. Wajah (Zahid ki shikayat v1.0.5 par bhi):
-        // smoothing/clamp display ko peeche chor deti thi, is liye test ke
-        // aakhir me number jump karke final result se badal jata tha
-        // ("last my kuch or aata hy"). Ab jo number test ke doran dikhega,
-        // wohi result card par aayega — beech me koi jump nahi.
-        // Shuru ke ~1.5s ka average bohat kam data se banta hai aur tez hilta
-        // hai, is liye display 1.5s ke baad shuru hota hai; data chalne se
-        // pehle "--" rehta hai (0.0 kabhi nahi).
-        double shown = -1;
+        java.util.ArrayList<Double> buckets = new java.util.ArrayList<>();
+        long bucketStartBytes = -1;
+        long bucketStartMs = -1;
         long lastPushMs = -1;
         while (true) {
             long el = (System.nanoTime() - t0) / 1_000_000L;
             if (el >= TEST_MS) break;
-            if (el >= RAMP_MS && rampBytes < 0) {
-                rampBytes = counter.get();
-                shown = -1;
-                lastPushMs = -1;
+            if (el >= RAMP_MS && bucketStartBytes < 0) {
+                bucketStartBytes = counter.get();
+                bucketStartMs = el;
             }
-            if (rampBytes >= 0) {
-                double tSec = (el - RAMP_MS) / 1000.0;
-                if (tSec >= 1.5) {
-                    double avg = (counter.get() - rampBytes) * 8.0 / tSec / 1e6;
-                    if (avg >= 0.1) {
-                        shown = avg;
-                        if (lastPushMs < 0 || el - lastPushMs >= 300) {
-                            lastPushMs = el;
-                            final String main = String.format(Locale.US, "%.1f", shown);
-                            setText(tvMainSpeed, main);
-                            if (isDownload) {
-                                setText(tvDownload, String.format(Locale.US, "%.1f %s", shown, sMbps));
-                            } else {
-                                setText(tvUpload, String.format(Locale.US, "%.1f %s", shown, sMbps));
-                            }
-                        }
+            if (bucketStartBytes >= 0 && el - bucketStartMs >= 1000) {
+                long now = counter.get();
+                double secs = (el - bucketStartMs) / 1000.0;
+                double mbps = (now - bucketStartBytes) * 8.0 / secs / 1e6;
+                buckets.add(mbps);
+                bucketStartBytes = now;
+                bucketStartMs = el;
+                double med = median(buckets);
+                if (med >= 0.05 && (lastPushMs < 0 || el - lastPushMs >= 300)) {
+                    lastPushMs = el;
+                    setText(tvMainSpeed, String.format(Locale.US, "%.1f", med));
+                    if (isDownload) {
+                        setText(tvDownload, String.format(Locale.US, "%.1f %s", med, sMbps));
+                    } else {
+                        setText(tvUpload, String.format(Locale.US, "%.1f %s", med, sMbps));
                     }
                 }
             }
-            try { Thread.sleep(150); } catch (Exception e) { break; }
+            try { Thread.sleep(100); } catch (Exception e) { break; }
         }
-        long totalMs = (System.nanoTime() - t0) / 1_000_000L;
-        if (rampBytes < 0) rampBytes = counter.get();
-        long windowBytes = counter.get() - rampBytes;
-        double windowSec = (totalMs - RAMP_MS) / 1000.0;
-        if (windowBytes <= 0 || windowSec <= 0) return -1;
-        return windowBytes * 8.0 / windowSec / 1e6;
+        if (buckets.isEmpty()) return -1;
+        double med = median(buckets);
+        return med > 0 ? med : -1;
+    }
+
+    private double median(java.util.ArrayList<Double> values) {
+        if (values.isEmpty()) return -1;
+        java.util.ArrayList<Double> s = new java.util.ArrayList<>(values);
+        java.util.Collections.sort(s);
+        int m = s.size() / 2;
+        return s.size() % 2 == 1 ? s.get(m) : (s.get(m - 1) + s.get(m)) / 2.0;
     }
 
     private void saveResult(double down, double up, double ping, double jitter) {
