@@ -370,11 +370,14 @@ public class SpeedV4Fragment extends Fragment {
                                 try { Thread.sleep(250); } catch (Exception ignored) {}
                             }
                         } catch (Exception e) {
+                            // Sirf error par disconnect — kamyab chunk ke baad
+                            // connection pool me wapas jaye (keep-alive), warna
+                            // har 128 KB par naya TLS handshake upload ko
+                            // asal se kam dikhata hai (audit 22 Dec).
+                            if (con != null) con.disconnect();
                             if (!ulStop) {
                                 try { Thread.sleep(250); } catch (Exception ignored) {}
                             }
-                        } finally {
-                            if (con != null) con.disconnect();
                         }
                     }
                 });
